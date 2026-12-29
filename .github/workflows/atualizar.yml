@@ -1,0 +1,54 @@
+yaml
+name: Atualizar programação
+
+on:
+  schedule:
+    # Horário UTC. No Rio: 6h17, 10h17, 14h17 e 18h17.
+    - cron: "17 9,13,17,21 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.publicar.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Ler a programação
+        run: python3 cinemas-rio/scripts/atualizar.py
+
+      - name: Guardar os dados
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add cinemas-rio/data/programacao.json
+          git diff --cached --quiet || git commit -m "Atualiza programação"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+      - name: Montar o site
+        run: |
+          mkdir -p _site/data
+          cp cinemas-rio/index.html _site/
+          cp cinemas-rio/data/programacao.json _site/data/
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - id: publicar
+        uses: actions/deploy-pages@v5
