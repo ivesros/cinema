@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cinemas do Rio</title>
-<meta name="claude:search" content="Programação dos cinemas do município do Rio de Janeiro, com sessões por filme, por cinema ou por horário. A pessoa escolhe o dia, filtra por bairro e idioma e abre a página do cinema. O topo é um letreiro luminoso de cinema de rua com as próximas sessões.">
+<meta name="claude:search" content="Programação dos cinemas do município do Rio de Janeiro, com sessões por filme, por cinema ou por horário. A pessoa escolhe o dia, filtra por bairro, cinema, período do dia e idioma e abre a página do cinema. O topo é um letreiro luminoso de cinema de rua com as próximas sessões.">
 <meta name="description" content="Sessões de cinema no município do Rio de Janeiro, atualizadas automaticamente.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;700&family=Saira+Extra+Condensed:wght@600;700&display=swap">
 <style>
@@ -55,25 +55,27 @@ header p{margin:4px 0 20px;font-size:17px}
 button{font:600 16px/1.2 Archivo,sans-serif;color:var(--ink);background:none;border:2px solid var(--line);border-radius:4px;min-height:44px;padding:8px 14px;cursor:pointer;flex:none}
 button:hover{border-color:var(--ink)}
 button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-.campos{display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px}
+.campos{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.campos label:first-child{grid-column:1/-1}
 label{font-size:14px;color:var(--soft)}
 input,select{display:block;width:100%;height:46px;margin-top:4px;padding:0 12px;font:16px Archivo,sans-serif;color:var(--ink);background:var(--bg);border:2px solid var(--line);border-radius:4px}
 .modos{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
 .aviso{background:var(--bulb);color:#1b0a0c;padding:10px 14px;margin:18px 0 0;border-radius:4px}
 #nota{color:var(--soft);margin:16px 0 0;font-size:15px}
-@media(max-width:620px){.campos{grid-template-columns:1fr 1fr}.campos label:first-child{grid-column:1/-1}.modos button{padding:8px 11px}}
+@media(max-width:620px){.campos{grid-template-columns:repeat(2,minmax(0,1fr))}.modos button{padding:8px 11px}}
 </style>
 <main class="w">
   <div id="aviso" class="aviso" role="status" hidden></div>
   <div class="filtros">
     <div class="dias" id="dias" role="group" aria-label="Dia"></div>
     <div class="campos">
-      <label for="busca">Filme ou cinema<input id="busca" type="search" autocomplete="off" placeholder="Digite um título ou uma sala"></label>
+      <label for="busca">Buscar por filme, cinema ou bairro<input id="busca" type="search" autocomplete="off" placeholder="Digite um título, uma sala ou um bairro"></label>
       <label for="bairro">Bairro<select id="bairro"><option value="">Todos</option></select></label>
+      <label for="cinema">Cinema<select id="cinema"><option value="">Todos</option></select></label>
+      <label for="periodo">Horário<select id="periodo"><option value="">Todos</option><option value="manha">Manhã (até 11h59)</option><option value="tarde">Tarde (12h às 18h59)</option><option value="noite">Noite (a partir das 19h)</option></select></label>
       <label for="audio">Idioma<select id="audio"><option value="">Todos</option><option value="LEG">Legendado</option><option value="DUB">Dublado</option><option value="ORI">Original</option></select></label>
     </div>
     <div class="modos" id="modos" role="group" aria-label="Organizar por">
-      <button data-m="filme">Por filme</button><button data-m="cinema">Por cinema</button><button data-m="hora">Por horário</button>
+      <button data-m="filme">Por filme</button><button data-m="cinema">Por cinema</button><button data-m="hora">Por horário</button><button id="limpar" hidden>Limpar filtros</button>
     </div>
   </div>
   <p id="nota" aria-live="polite"></p>
@@ -100,6 +102,7 @@ footer a{color:#fff}footer p{margin:0 0 8px;max-width:70ch}
 </style>
 <footer><div class="w">
   <p id="fontes"></p>
+  <p>Também funcionam na cidade, mas os horários não aparecem aqui: CineCarioca José Wilker (Rua Leite Leal, 11, Laranjeiras), <a href="https://www.ucicinemas.com.br/">UCI</a> New York City Center, ParkJacarepaguá e ParkShopping Campo Grande, e <a href="https://www.cinepolis.com.br/">Cinépolis</a> Rio Design Barra.</p>
   <p>Os horários podem mudar sem aviso. Confirme no site do cinema antes de sair. Este site é independente, não vende ingressos e não tem vínculo com os exibidores.</p>
 </div></footer>
 
@@ -115,9 +118,19 @@ const pl=(n,um,varios)=>n+' '+(n===1?um:varios);
 const agora=()=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).map(x=>[x.type,x.value]));return{d:`${p.year}-${p.month}-${p.day}`,h:`${p.hour}:${p.minute}`}};
 const nomeDia=(d,hoje)=>{const x=new Date(d+'T12:00:00Z'),dif=Math.round((x-new Date(hoje+'T12:00:00Z'))/864e5);const s=x.toLocaleDateString('pt-BR',{weekday:'short',timeZone:'UTC'}).replace('.','');return(dif===0?'Hoje':dif===1?'Amanhã':s[0].toUpperCase()+s.slice(1))+' '+d.slice(8)+'/'+d.slice(5,7)};
 const quando=iso=>iso?new Date(iso).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).replace(', ',' às '):'data desconhecida';
-let D,C,est={modo:'filme',bairro:'',audio:'',dia:'',busca:''};
-try{const g=JSON.parse(localStorage.getItem('cinemas-rio'));if(g)for(const k of['modo','bairro','audio'])if(typeof g[k]==='string')est[k]=g[k]}catch{}
-const guardar=()=>{try{localStorage.setItem('cinemas-rio',JSON.stringify({modo:est.modo,bairro:est.bairro,audio:est.audio}))}catch{}};
+let D,C,est={modo:'filme',bairro:'',cinema:'',periodo:'',audio:'',dia:'',busca:''};
+try{const g=JSON.parse(localStorage.getItem('cinemas-rio'));if(g)for(const k of['modo','bairro','cinema','periodo','audio'])if(typeof g[k]==='string')est[k]=g[k]}catch{}
+const guardar=()=>{try{localStorage.setItem('cinemas-rio',JSON.stringify({modo:est.modo,bairro:est.bairro,cinema:est.cinema,periodo:est.periodo,audio:est.audio}))}catch{}};
+// sessões da madrugada (antes das 5h) contam como noite
+const periodo=h=>h<'05:00'||h>='19:00'?'noite':h<'12:00'?'manha':'tarde';
+// a lista de cinemas acompanha o bairro escolhido
+function opcoesCinema(){
+  const com=new Set(D.sessoes.map(s=>s.cinema));
+  const l=D.cinemas.filter(c=>com.has(c.id)&&(!est.bairro||c.bairro===est.bairro)).sort((a,b)=>a.nome.localeCompare(b.nome,'pt-BR'));
+  $('cinema').replaceChildren(new Option('Todos',''),...l.map(c=>new Option(c.nome,c.id)));
+  if(!l.some(c=>c.id===est.cinema))est.cinema='';
+  $('cinema').value=est.cinema;
+}
 const futura=(s,n)=>s.data>n.d||s.data===n.d&&s.hora>=n.h;
 const link=s=>s.cinema.startsWith('estacao-')?`https://grupoestacao.com.br/em-cartaz/?cinema=${encodeURIComponent(s.cinema.slice(8))}&data=${encodeURIComponent(s.data)}&movie=`:C[s.cinema].url;
 const versao=s=>[AUD[s.audio]||s.audio,s.formato,s.tipo].filter(Boolean).join(', ');
@@ -139,11 +152,12 @@ function desenhar(){
   const dias=[...new Set(base.map(s=>s.data))];
   if(!dias.includes(est.dia))est.dia=passou?dias.at(-1):dias[0];
   $('dias').innerHTML=dias.map(d=>`<button data-d="${esc(d)}" aria-pressed="${d===est.dia}">${esc(nomeDia(d,n.d))}</button>`).join('');
-  for(const b of $('modos').children)b.setAttribute('aria-pressed',b.dataset.m===est.modo);
+  for(const b of $('modos').querySelectorAll('[data-m]'))b.setAttribute('aria-pressed',b.dataset.m===est.modo);
   const q=simples(est.busca.trim());
-  const antes=base.filter(s=>s.data===est.dia&&(!est.bairro||C[s.cinema].bairro===est.bairro)&&(!q||simples(D.filmes[s.filme].titulo+' '+C[s.cinema].nome).includes(q)));
+  const antes=base.filter(s=>s.data===est.dia&&(!est.bairro||C[s.cinema].bairro===est.bairro)&&(!est.cinema||s.cinema===est.cinema)&&(!est.periodo||periodo(s.hora)===est.periodo)&&(!q||simples(D.filmes[s.filme].titulo+' | '+C[s.cinema].nome+' | '+C[s.cinema].bairro+' | '+(C[s.cinema].perto||'')).includes(q)));
   const l=antes.filter(s=>!est.audio||s.audio===est.audio),semInfo=est.audio?antes.filter(s=>!s.audio).length:0;
-  $('nota').textContent=(l.length?`${pl(l.length,'sessão','sessões')} de ${pl(new Set(l.map(s=>s.filme)).size,'filme','filmes')} em ${pl(new Set(l.map(s=>s.cinema)).size,'cinema','cinemas')}.`:'Nenhuma sessão com esses filtros. Troque o dia, o bairro ou o idioma.')+(semInfo?` Fora da conta: ${pl(semInfo,'sessão','sessões')} do Grupo Estação, porque a página lida não informa o idioma.`:'');
+  $('nota').textContent=(l.length?`${pl(l.length,'sessão','sessões')} de ${pl(new Set(l.map(s=>s.filme)).size,'filme','filmes')} em ${pl(new Set(l.map(s=>s.cinema)).size,'cinema','cinemas')}.`:'Nenhuma sessão com esses filtros. Troque o dia ou limpe os filtros.')+(semInfo?` Fora da conta: ${pl(semInfo,'sessão','sessões')} sem idioma informado no site do cinema.`:'');
+  $('limpar').hidden=!(q||est.bairro||est.cinema||est.periodo||est.audio);
   const alfa=(a,b)=>a.localeCompare(b,'pt-BR');
   const tit=s=>D.filmes[s.filme].titulo;
   $('lista').innerHTML=est.modo==='hora'
@@ -153,21 +167,21 @@ function desenhar(){
     :agrupar(l,s=>s.filme).sort((a,b)=>alfa(tit(a[1][0]),tit(b[1][0]))).map(([f,x])=>`<article class="bloco"><div><h2>${esc(D.filmes[f].titulo)}</h2><p class="meta">${esc(meta(D.filmes[f]))}</p></div><div>${agrupar(x,s=>s.cinema).sort((a,b)=>alfa(C[a[0]].nome,C[b[0]].nome)).map(([c,y])=>`<div class="sala"><h3>${esc(C[c].nome)} <span>${esc(C[c].bairro)}</span></h3>${horas(y)}</div>`).join('')}</div></article>`).join('');
   const falhas=D.fontes.filter(f=>!f.ok),velho=Date.now()-new Date(D.atualizado)>36*36e5,av=[];
   if(velho)av.push(`A programação não é atualizada desde ${quando(D.atualizado)}.`);
-  for(const f of falhas)av.push(`${f.nome} não respondeu na última leitura. Os horários dele são de ${quando(f.atualizado)}.`);
+  for(const f of falhas)av.push(`${f.nome} não respondeu na última leitura. `+(f.atualizado?`Os horários dele são de ${quando(f.atualizado)}.`:'Ainda não há horários dele.'));
   $('aviso').hidden=!av.length;$('aviso').textContent=av.join(' ');
 }
-document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;if(d.d){est.dia=d.d;desenhar();document.querySelector(`[data-d="${d.d}"]`)?.focus()}if(d.m){est.modo=d.m;guardar();desenhar()}});
-for(const k of['busca','bairro','audio'])$(k).addEventListener('input',e=>{est[k]=e.target.value;if(D){guardar();desenhar()}});
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='limpar'){for(const k of['busca','bairro','cinema','periodo','audio']){est[k]='';$(k).value=''}opcoesCinema();guardar();desenhar();$('busca').focus();return}const d=b.dataset;if(d.d){est.dia=d.d;desenhar();document.querySelector(`[data-d="${d.d}"]`)?.focus()}if(d.m){est.modo=d.m;guardar();desenhar()}});
+for(const k of['busca','bairro','cinema','periodo','audio'])$(k).addEventListener('input',e=>{est[k]=e.target.value;if(D){if(k==='bairro')opcoesCinema();guardar();desenhar()}});
 fetch('data/programacao.json',{cache:'no-cache'}).then(r=>{if(!r.ok)throw r.status;return r.json()}).then(j=>{
   D=j;C=Object.fromEntries(D.cinemas.map(c=>[c.id,c]));
   const com=new Set(D.sessoes.map(s=>s.cinema));
   const bs=[...new Set(D.cinemas.filter(c=>com.has(c.id)).map(c=>c.bairro))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
   for(const b of bs)$('bairro').add(new Option(b,b));
   if(!bs.includes(est.bairro))est.bairro='';
-  $('bairro').value=est.bairro;$('audio').value=est.audio;est.busca=$('busca').value;
+  $('bairro').value=est.bairro;opcoesCinema();if(!['manha','tarde','noite'].includes(est.periodo))est.periodo='';$('periodo').value=est.periodo;$('audio').value=est.audio;est.busca=$('busca').value;
   if(!['filme','cinema','hora'].includes(est.modo))est.modo='filme';
   $('resumo').textContent=`${pl(com.size,'cinema','cinemas')} com sessões, dados de ${quando(D.atualizado)}`;
-  $('fontes').innerHTML='Horários lidos nos sites '+D.fontes.map(f=>`<a href="${url(f.url)}">${esc(f.nome)}</a>`).join(' e ')+`. Última atualização: ${esc(quando(D.atualizado))}.`;
+  $('fontes').innerHTML='Horários lidos nos sites '+D.fontes.map(f=>`<a href="${url(f.url)}">${esc(f.nome)}</a>`).join(', ').replace(/, (?=[^,]*$)/,' e ')+`. Última atualização: ${esc(quando(D.atualizado))}.`;
   desenhar();setInterval(desenhar,3e5);
 }).catch(()=>{$('carregando').hidden=false;$('carregando').textContent='Não foi possível carregar a programação. Recarregue a página em alguns minutos.'});
 }
