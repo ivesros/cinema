@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
 <title>Cinemas do Rio</title>
 <meta name="claude:search" content="Programação dos cinemas do município do Rio de Janeiro, com sessões por filme, por cinema ou por horário. A pessoa escolhe o dia, filtra por bairro, cinema, período do dia e idioma e abre a página do cinema. Topo vermelho com o nome do site em letras condensadas de cinema de rua.">
 <meta name="description" content="Sessões de cinema no município do Rio de Janeiro, atualizadas automaticamente.">
@@ -93,6 +94,15 @@ input,select{display:block;width:100%;height:46px;margin-top:4px;padding:0 12px;
     <p>Os horários destas salas não são lidos aqui. Cada nome abre a página do cinema no AdoroCinema ou no site oficial.</p>
     <ul id="outrosLista"></ul>
   </section>
+  <style>
+  #cofre{display:flex;flex-wrap:wrap;gap:12px;align-items:end;padding-top:34px}
+  #cofre label{flex:0 1 300px}#cofre p{margin:0;flex:1 0 100%;color:var(--soft);font-size:15px}
+  </style>
+  <form id="cofre" hidden>
+    <label for="senha">Senha para ver mais cinemas<input id="senha" type="password" autocomplete="current-password"></label>
+    <button>Abrir</button>
+    <p id="cofreMsg" role="status"></p>
+  </form>
 </main>
 
 <style>
@@ -136,6 +146,7 @@ const OUTROS=[
   ['UCI ParkJacarepaguá', 'Jacarepaguá', 'G02AF'],
   ['UCI ParkShopping Campo Grande', 'Campo Grande', 'F0517']
 ];
+let cofre='',aberto=false;
 let D,C,est={modo:'filme',bairro:'',cinema:'',periodo:'',audio:'',dia:'',busca:''};
 try{const g=JSON.parse(localStorage.getItem('cinemas-rio'));if(g)for(const k of['modo','bairro','cinema','periodo','audio'])if(typeof g[k]==='string')est[k]=g[k]}catch{}
 const guardar=()=>{try{localStorage.setItem('cinemas-rio',JSON.stringify({modo:est.modo,bairro:est.bairro,cinema:est.cinema,periodo:est.periodo,audio:est.audio}))}catch{}};
@@ -176,7 +187,7 @@ function desenhar(){
     :est.modo==='cinema'
     ?agrupar(l,s=>s.cinema).sort((a,b)=>alfa(C[a[0]].nome,C[b[0]].nome)).map(([c,x])=>`<article class="bloco"><div><h2>${esc(C[c].nome)}</h2><p class="meta">${esc(C[c].bairro)}. <a href="${url(C[c].url)}">Página do cinema</a></p></div><div>${agrupar(x,s=>s.filme).sort((a,b)=>alfa(tit(a[1][0]),tit(b[1][0]))).map(([f,y])=>`<div class="sala"><h3>${esc(D.filmes[f].titulo)}</h3>${horas(y)}</div>`).join('')}</div></article>`).join('')
     :agrupar(l,s=>s.filme).sort((a,b)=>alfa(tit(a[1][0]),tit(b[1][0]))).map(([f,x])=>`<article class="bloco"><div><h2>${esc(D.filmes[f].titulo)}</h2><p class="meta">${esc(meta(D.filmes[f]))}</p></div><div>${agrupar(x,s=>s.cinema).sort((a,b)=>alfa(C[a[0]].nome,C[b[0]].nome)).map(([c,y])=>`<div class="sala"><h3>${esc(C[c].nome)} <span>${esc(C[c].bairro)}</span></h3>${horas(y)}</div>`).join('')}</div></article>`).join('');
-  const ou=est.cinema?[]:OUTROS.filter(([nome,b])=>(!est.bairro||b===est.bairro)&&(!q||simples(nome+' | '+b).includes(q)));
+  const ou=est.cinema?[]:OUTROS.filter(([nome,b,id])=>!C['adoro-'+id]&&(!est.bairro||b===est.bairro)&&(!q||simples(nome+' | '+b).includes(q)));
   $('outros').hidden=!ou.length;
   $('outrosLista').innerHTML=ou.map(([nome,b,id])=>`<li><a href="${id.startsWith('https')?id:`https://www.adorocinema.com/programacao/cinema-${id}/`}">${esc(nome)}<span>${esc(b)}</span></a></li>`).join('');
   if(!l.length&&ou.length)$('nota').textContent='Nenhuma sessão lida aqui com esses filtros. Veja os cinemas abaixo.';
@@ -185,6 +196,27 @@ function desenhar(){
   for(const f of falhas)av.push(`${f.nome} não respondeu na última leitura. `+(f.atualizado?`Os horários dele são de ${quando(f.atualizado)}.`:'Ainda não há horários dele.'));
   $('aviso').hidden=!av.length;$('aviso').textContent=av.join(' ');
 }
+// horários de uso pessoal: vêm cifrados e só abrem com a senha, neste navegador
+async function abrir(senha){
+  const b=Uint8Array.from(atob(cofre),c=>c.charCodeAt(0));let j;
+  try{
+    const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(senha),'PBKDF2',false,['deriveBits']);
+    const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:b.slice(8,16),iterations:600000},base,384);
+    const k=await crypto.subtle.importKey('raw',bits.slice(0,32),'AES-CBC',false,['decrypt']);
+    j=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-CBC',iv:bits.slice(32)},k,b.slice(16))));
+  }catch{$('cofreMsg').textContent='Senha incorreta.';try{localStorage.removeItem('cinemas-rio-senha')}catch{}return}
+  if(aberto)return;aberto=true;
+  try{localStorage.setItem('cinemas-rio-senha',senha)}catch{}
+  D.cinemas.push(...j.cinemas);D.filmes={...j.filmes,...D.filmes};
+  D.sessoes=[...D.sessoes,...j.sessoes].sort((a,b)=>(a.data+a.hora).localeCompare(b.data+b.hora));
+  C=Object.fromEntries(D.cinemas.map(c=>[c.id,c]));
+  $('cofre').hidden=true;
+  $('resumo').textContent=`${pl(new Set(D.sessoes.map(s=>s.cinema)).size,'cinema','cinemas')} com sessões, dados de ${quando(D.atualizado)}`;
+  $('fontes').insertAdjacentHTML('beforeend',` Com senha, só para uso pessoal: horários do <a href="https://www.adorocinema.com/">AdoroCinema</a>, lidos em ${esc(quando(j.atualizado))}. <a href="#" id="trancar">Trancar</a>`);
+  $('trancar').onclick=e=>{e.preventDefault();try{localStorage.removeItem('cinemas-rio-senha')}catch{}location.reload()};
+  opcoesCinema();desenhar();
+}
+$('cofre').addEventListener('submit',e=>{e.preventDefault();$('cofreMsg').textContent='Abrindo…';abrir($('senha').value)});
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='limpar'){for(const k of['busca','bairro','cinema','periodo','audio']){est[k]='';$(k).value=''}opcoesCinema();guardar();desenhar();$('busca').focus();return}const d=b.dataset;if(d.d){est.dia=d.d;desenhar();document.querySelector(`[data-d="${d.d}"]`)?.focus()}if(d.m){est.modo=d.m;guardar();desenhar()}});
 for(const k of['busca','bairro','cinema','periodo','audio'])$(k).addEventListener('input',e=>{est[k]=e.target.value;if(D){if(k==='bairro')opcoesCinema();guardar();desenhar()}});
 fetch('data/programacao.json',{cache:'no-cache'}).then(r=>{if(!r.ok)throw r.status;return r.json()}).then(j=>{
@@ -198,6 +230,11 @@ fetch('data/programacao.json',{cache:'no-cache'}).then(r=>{if(!r.ok)throw r.stat
   $('resumo').textContent=`${pl(com.size,'cinema','cinemas')} com sessões, dados de ${quando(D.atualizado)}`;
   $('fontes').innerHTML='Horários lidos nos sites '+D.fontes.map(f=>`<a href="${url(f.url)}">${esc(f.nome)}</a>`).join(', ').replace(/, (?=[^,]*$)/,' e ')+`. Última atualização: ${esc(quando(D.atualizado))}.`;
   desenhar();setInterval(desenhar,3e5);
+  fetch('data/privado.txt',{cache:'no-cache'}).then(r=>r.ok?r.text():'').then(t=>{
+    cofre=t.trim();if(!cofre)return;
+    $('cofre').hidden=false;let s='';try{s=localStorage.getItem('cinemas-rio-senha')||''}catch{}
+    if(s)abrir(s);
+  }).catch(()=>{});
 }).catch(()=>{$('resumo').textContent='Não foi possível carregar a programação. Recarregue a página em alguns minutos.'});
 }
 </script>
