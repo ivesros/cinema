@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lê a programação nos sites dos exibidores e grava data/programacao.json.
 
-Fontes: Grupo Estação e Cinesystem (só o município do Rio de Janeiro).
+Fontes: Grupo Estação, Cinesystem, Kinoplex e Cinemark (só o município do Rio).
 Usa apenas a biblioteca padrão do Python.
 
 Se uma fonte falhar, as sessões futuras já conhecidas dela são mantidas e a
@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import urllib.robotparser
@@ -46,9 +47,9 @@ def baixar(url):
         try:
             regras.parse(pedir(raiz + "/robots.txt").splitlines())
         except urllib.error.HTTPError as erro:
-            if erro.code != 404:
+            if not 400 <= erro.code < 500:
                 raise
-            regras.parse([])  # o site não publica robots.txt
+            regras.parse([])  # sem robots.txt acessível: leitura permitida (RFC 9309)
         _robots[raiz] = regras
     if not _robots[raiz].can_fetch(AGENTE, url):
         raise PermissionError(f"robots.txt não permite ler {url}")
@@ -61,6 +62,34 @@ def arrumar_titulo(texto):
     texto = re.sub(r"\s+", " ", html.unescape(texto)).strip().replace(" – ", " - ")
     return re.sub(r"(?<=[^\s:\-] )(D[aeo]s?|Em|N[ao]s?|E)(?= )",
                   lambda m: m.group().lower(), texto)
+
+
+def tirar_caixa_alta(texto):
+    """'NOSSO LAR 3 - VIDA ETERNA' vira 'Nosso Lar 3 - Vida Eterna'."""
+    if texto != texto.upper():
+        return texto
+    return re.sub(r"[^\W\d_]+", lambda m: m.group() if len(m.group()) > 1
+                  and not re.search("[AEIOUÁÉÍÓÚÂÊÔÃÕÀYÜ]", m.group())
+                  else m.group().capitalize(), texto)
+
+
+NUMEROS = {"um": "1", "dois": "2", "tres": "3", "quatro": "4", "cinco": "5"}
+
+
+def chave_titulo(texto):
+    """Forma simplificada do título, para reconhecer o mesmo filme em redes diferentes."""
+    texto = re.sub(r"\((?:re\b|relan)[^)]*\)", " ", texto, flags=re.I)
+    texto = unicodedata.normalize("NFD", texto.lower())
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    palavras = re.findall(r"[a-z0-9]+", texto)
+    # numeral por extenso só conta como número depois de "parte"
+    return " ".join(NUMEROS.get(x, x) if i and palavras[i - 1] == "parte" else x
+                    for i, x in enumerate(palavras))
+
+
+def idade(texto):
+    texto = str(texto or "").strip()
+    return f"{texto} anos" if texto.isdigit() and texto != "0" else "Livre" if texto in ("L", "0") else texto
 
 
 def hora_valida(texto):
@@ -149,7 +178,7 @@ def ler_pagina_estacao(pagina, cinema, data, filmes):
         if not titulo:
             continue
         salas = re.findall(
-            r'<span class="rooms">\s*<span>(.*?)</span>(.*?)</span>', bloco, re.S)
+            r'<span class=.rooms.>\s*<span>(.*?)</span>(.*?)</span>', bloco, re.S)
         for nome_sala, links in salas:
             numero = re.sub(r"\D", "", nome_sala).lstrip("0")
             for texto in re.findall(r"<a\b[^>]*>(.*?)</a>", links, re.S):
@@ -180,12 +209,163 @@ def estacao(hoje):
     return cinemas, filmes, sessoes
 
 
+# ----------------------------------------------------------------- Kinoplex
+
+KX = "https://www.kinoplex.com.br"
+KINOPLEX = [  # número no site, nome, bairro, outros termos de busca
+    (45, "Cine Odeon", "Centro", "Cinelândia"),
+    (34, "CineCarioca Méier", "Méier", ""),
+    (25, "Kinoplex Fashion Mall", "São Conrado", ""),
+    (52, "Kinoplex Leblon (rua)", "Leblon", "Cinema Leblon"),
+    (30, "Kinoplex Shopping Leblon", "Leblon", ""),
+    (38, "Kinoplex Madureira", "Madureira", ""),
+    (32, "Kinoplex Nova América", "Del Castilho", ""),
+    (47, "Kinoplex RioSul", "Botafogo", "Rio Sul"),
+    (16, "Kinoplex São Luiz", "Catete", "Laranjeiras Flamengo Largo do Machado"),
+    (5, "Kinoplex Shopping Boulevard", "Vila Isabel", ""),
+    (17, "Kinoplex Tijuca", "Tijuca", ""),
+    (44, "Kinoplex Via Parque", "Barra da Tijuca", ""),
+    (27, "Kinoplex West Shopping", "Campo Grande", ""),
+    (36, "UCI Kinoplex NorteShopping", "Cachambi", "Norte Shopping"),
+]
+KX_TIPOS = {"KINOEVOLUTION": "Kinoevolution", "PLATINUM": "Platinum", "SA": "Sessão azul"}
+
+
+def ler_pagina_kinoplex(pagina, cinema, data, filmes):
+    sessoes = []
+    pagina = re.sub(r"<!--.*?-->", "", pagina, flags=re.S)
+    for bloco in pagina.split("productsEcommerce.push(")[1:]:
+        fid = re.search(r"\bid\s*:\s*[\"'](\d+)[\"']", bloco)
+        nome = re.search(r"class=.movie-title-carousel.>\s*<a\b[^>]*>(.*?)</a>", bloco, re.S)
+        if not fid or not nome:
+            continue
+        genero = re.search(r'\bcategory\s*:\s*"([^"]*)"', bloco)
+        faixa = re.search(r"class=.label classificacao[^>]*>\s*(\w+)", bloco)
+        for sala in bloco.split("programacao-sala")[1:]:
+            numero = re.search(r"numero-sala.>\D*(\d+)", sala)
+            marcas = [m.strip() for m in
+                      re.findall(r"<span class=.label[^>]*>([^<]*)</span>", sala)]
+            horas = re.findall(
+                r"<li class=.(?:horario )?horario-sessao(?: hidden-xs)?.>\s*<span[^>]*>([^<]*)</span>",
+                sala)
+            for hora in filter(None, map(hora_valida, horas)):
+                filmes[fid[1]] = {
+                    "titulo": arrumar_titulo(tirar_caixa_alta(html.unescape(nome[1]))),
+                    "genero": html.unescape(genero[1]).capitalize() if genero else "",
+                    "duracao": 0, "idade": idade(faixa[1] if faixa else ""),
+                }
+                sessoes.append({
+                    "cinema": cinema, "data": data, "hora": hora, "filme": fid[1],
+                    "sala": numero[1] if numero else "",
+                    "tipo": ", ".join(KX_TIPOS[m] for m in marcas if m in KX_TIPOS),
+                    "formato": "3D" if "3D" in marcas else "",
+                    "audio": next((m for m in marcas if m in ("LEG", "DUB")), ""),
+                })
+    return sessoes
+
+
+def kinoplex(hoje):
+    cinemas, filmes, sessoes = [], {}, []
+    fim = hoje + timedelta(days=DIAS)
+    for numero, nome, bairro, perto in KINOPLEX:
+        cid = f"kinoplex-{numero}"
+        cinemas.append({"id": cid, "fonte": "kinoplex", "nome": nome, "bairro": bairro,
+                        "perto": perto, "url": f"{KX}/cinema/cinema/{numero}"})
+        datas = baixar(f"{KX}/home/_programacao_datas.php?c={numero}")
+        for dia in sorted(set(re.findall(r"dia_(\d{8})", datas))):
+            d = datetime.strptime(dia, "%Y%m%d").date()
+            if hoje <= d < fim:
+                pagina = baixar(f"{KX}/home/_programacao_filmes.php?c={numero}&d={dia}&f=")
+                sessoes += ler_pagina_kinoplex(pagina, cid, d.isoformat(), filmes)
+    return cinemas, filmes, sessoes
+
+
+# ----------------------------------------------------------------- Cinemark
+
+CM = "https://www.cinemark.com.br"
+CM_DADOS = "https://br-www-frontend-ext-prod.cinemark.com.br/bff-api/v1"
+CM_RIO = 7043  # número da cidade; a resposta inclui municípios vizinhos, filtrados abaixo
+CINEMARK = [
+    (728, "Cinemark Botafogo", "Botafogo"),
+    (692, "Cinemark Carioca Shopping", "Vila Kosmos"),
+    (719, "Cinemark Downtown", "Barra da Tijuca"),
+    (2112, "Cinemark Metropolitano Barra", "Barra da Tijuca"),
+    (2106, "Cinemark Village Mall", "Barra da Tijuca"),
+]
+CM_AUDIO = {10: "ORI", 20: "DUB", 30: "LEG"}
+CM_TIPOS = {1: "D-BOX", 2: "XD", 3: "IMAX", 4: "Ingresso azul", 5: "Premier",
+            9: "CineMaterna", 10: "Infinity Vision"}
+
+
+def ler_sessoes_cinemark(dados, filme, inicio, fim):
+    cinemas = {numero for numero, _, _ in CINEMARK}
+    sessoes = []
+    for local in dados:
+        if local.get("theaterId") not in cinemas:
+            continue
+        for sala in local.get("rooms") or []:
+            marcas = sala.get("features") or []
+            for sessao in sala.get("sessions") or []:
+                data, _, hora = (sessao.get("date") or "").partition("T")
+                if inicio <= data < fim and hora_valida(hora[:5]):
+                    sessoes.append({
+                        "cinema": f"cinemark-{local['theaterId']}", "data": data,
+                        "hora": hora[:5], "filme": filme,
+                        "sala": str(sala.get("number") or ""),
+                        "tipo": ", ".join(CM_TIPOS[m] for m in marcas if m in CM_TIPOS),
+                        "formato": "3D" if 6 in marcas else "",
+                        "audio": CM_AUDIO.get(sala.get("audio"), ""),
+                    })
+    return sessoes
+
+
+def cinemark(hoje):
+    cinemas = [{"id": f"cinemark-{n}", "fonte": "cinemark", "nome": nome,
+                "bairro": bairro, "url": f"{CM}/cinema"} for n, nome, bairro in CINEMARK]
+    em_cartaz = {}
+    for lista in ("onDisplayByCity", "preSaleByCity"):
+        dados = json.loads(baixar(
+            f"{CM_DADOS}/movies/{lista}?cityId={CM_RIO}&pageNumber=1&pageSize=9999"))
+        for filme in dados.get("dataResult") or []:
+            em_cartaz[filme["id"]] = filme
+    filmes, sessoes = {}, []
+    fim = (hoje + timedelta(days=DIAS)).isoformat()
+    for numero, filme in em_cartaz.items():
+        dados = json.loads(baixar(f"{CM_DADOS}/sessions/movieAndCity?movieId={numero}"
+                                  f"&cityId={CM_RIO}&pageNumber=1&pageSize=9999"))
+        fid = f"cinemark-{numero}"
+        novas = ler_sessoes_cinemark(dados.get("dataResult") or [], fid, hoje.isoformat(), fim)
+        if novas:
+            sessoes += novas
+            filmes[fid] = {
+                "titulo": arrumar_titulo(tirar_caixa_alta(filme["name"])),
+                "genero": filme.get("genre") or "",
+                "duracao": filme.get("duration") or 0,
+                "idade": idade(filme.get("ageIndication")),
+            }
+    return cinemas, filmes, sessoes
+
+
 # ------------------------------------------------------------------- Junção
 
 FONTES = [
     ("estacao", "Grupo Estação", GE, estacao),
     ("cinesystem", "Cinesystem", CS, cinesystem),
+    ("kinoplex", "Kinoplex", KX, kinoplex),
+    ("cinemark", "Cinemark", CM, cinemark),
 ]
+
+
+def achar_filme(titulo, conhecidos):
+    """Número do filme já conhecido com o mesmo título, ou None."""
+    chave = chave_titulo(titulo)
+    if chave in conhecidos:
+        return conhecidos[chave]
+    # "Nosso Lar 3" e "Nosso Lar 3 - Vida Eterna": aceita só se terminar em número
+    parecidos = {v for k, v in conhecidos.items()
+                 if (k.startswith(chave + " ") and chave[-1:].isdigit())
+                 or (chave.startswith(k + " ") and k[-1:].isdigit())}
+    return parecidos.pop() if len(parecidos) == 1 else None
 
 
 def juntar(resultados, antigo, agora):
@@ -208,6 +388,12 @@ def juntar(resultados, antigo, agora):
             "id": fid, "nome": nome, "url": url, "ok": ok,
             "atualizado": carimbo if ok else antigas.get(fid, {}).get("atualizado", ""),
         })
+        # o Cinemark numera os filmes de outro jeito; aqui eles são reconhecidos pelo título
+        conhecidos = {chave_titulo(f["titulo"]): k for k, f in saida["filmes"].items()}
+        troca = {k: (k if k in saida["filmes"] else achar_filme(f["titulo"], conhecidos) or k)
+                 for k, f in filmes.items() if k.startswith("cinemark-")}
+        filmes = {troca.get(k, k): f for k, f in filmes.items()}
+        sessoes = [{**s, "filme": troca.get(s["filme"], s["filme"])} for s in sessoes]
         saida["cinemas"] += cinemas
         saida["sessoes"] += sessoes
         for chave, filme in filmes.items():
