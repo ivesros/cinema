@@ -12,6 +12,7 @@ import html
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import unicodedata
@@ -23,6 +24,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 SAIDA = Path(__file__).resolve().parent.parent / "data" / "programacao.json"
+PRIVADO = SAIDA.with_name("privado.txt")
 RIO = timezone(timedelta(hours=-3))
 DIAS = 7
 PAUSA = 1.0  # segundos entre pedidos, para não pesar nos sites
@@ -339,6 +341,117 @@ def casal(hoje):
     return cinemas, filmes, sessoes
 
 
+# ------------------------------------------- AdoroCinema, só para uso pessoal
+#
+# Os termos do AdoroCinema não permitem propagar o conteúdo na internet. Por isso
+# estes horários NUNCA são gravados abertos: saem cifrados em data/privado.txt, e
+# só quem tem a senha (segredo SENHA do repositório) consegue ler. Não mude isso
+# sem autorização deles.
+
+AC = "https://www.adorocinema.com"
+ADORO = [
+    ("F0152", "Cinemark Botafogo", "Botafogo"),
+    ("F0158", "Cinemark Carioca Shopping", "Vila Kosmos"),
+    ("F0149", "Cinemark Downtown", "Barra da Tijuca"),
+    ("F0610", "Cinemark Metropolitano Barra", "Barra da Tijuca"),
+    ("F0515", "Cinemark Village Mall", "Barra da Tijuca"),
+    ("F0250", "Cinépolis Rio Design Barra", "Barra da Tijuca"),
+    ("F0372", "UCI New York City Center", "Barra da Tijuca"),
+    ("G02AF", "UCI ParkJacarepaguá", "Jacarepaguá"),
+    ("F0517", "UCI ParkShopping Campo Grande", "Campo Grande"),
+    ("F0453", "Instituto Moreira Salles", "Gávea"),
+    ("F0442", "Cinemateca do MAM", "Glória"),
+    ("F0402", "Centro Cultural Banco do Brasil", "Centro"),
+    ("F0461", "Centro Cultural Justiça Federal", "Centro"),
+    ("F0356", "Ponto Cine", "Guadalupe"),
+    ("F0064", "Cine10 Sulacap", "Jardim Sulacap"),
+    ("G05IU", "Cineflix Center Shopping", "Tanque"),
+]
+
+
+def ler_pagina_adoro(pagina, cinema, inicio, fim, filmes):
+    def limpo(trecho):
+        return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", trecho))).strip()
+
+    sessoes = []
+    for bloco in re.split(r'<div class="[^"]*\bmovie-card-theater\b[^"]*"', pagina)[1:]:
+        filme = re.search(r'meta-title-link"[^>]*href="/filmes/filme-(\d+)/"[^>]*>(.*?)</a>', bloco, re.S)
+        if not filme:
+            continue
+        fid = f"adoro-{filme[1]}"
+        info = re.search(r"meta-body-info(.*?)</div>", bloco, re.S)
+        info = info[1] if info else ""
+        tempo = re.search(r"(\d+)h\s*(\d+)?", limpo(info))
+        generos = [limpo(g) for g in re.findall(
+            r'dark-grey-link"[^>]*>(.*?)</span>', info.split(">/<")[0], re.S)]
+        faixa = re.search(r'certificate-text">(.*?)</span>', bloco, re.S)
+        anos = re.search(r"\d+", faixa[1]) if faixa else None
+        for versao in bloco.split('class="showtimes-version"')[1:]:
+            nome = re.search(r'class="text">(.*?)</div>', versao, re.S)
+            nome = limpo(nome[1]).lower() if nome else ""
+            audio = "DUB" if "dublado" in nome else "LEG" if "legendado" in nome else "ORI"
+            for sessao in versao.split("showtimes-hour-block\"")[1:]:
+                quando = re.search(r'data-showtime-time="(\d{4}-\d\d-\d\d)T(\d\d:\d\d)', sessao)
+                if not quando or not inicio <= quando[1] < fim:
+                    continue
+                filmes[fid] = {
+                    "titulo": arrumar_titulo(limpo(filme[2])), "genero": ", ".join(generos),
+                    "duracao": int(tempo[1]) * 60 + int(tempo[2] or 0) if tempo else 0,
+                    "idade": f"{anos[0]} anos" if anos else "Livre" if faixa and "livre" in faixa[1].lower() else "",
+                }
+                sessoes.append({
+                    "cinema": cinema, "data": quando[1], "hora": quando[2], "filme": fid,
+                    "sala": "", "tipo": "",
+                    "formato": "3D" if re.search(r"\b3D\b", limpo(sessao)) else "", "audio": audio,
+                })
+    return sessoes
+
+
+def adorocinema(hoje):
+    cinemas, filmes, sessoes = [], {}, []
+    fim = (hoje + timedelta(days=DIAS)).isoformat()
+    for codigo, nome, bairro in ADORO:
+        cid, url = f"adoro-{codigo}", f"{AC}/programacao/cinema-{codigo}/"
+        novas = ler_pagina_adoro(baixar(url), cid, hoje.isoformat(), fim, filmes)
+        if novas:
+            cinemas.append({"id": cid, "fonte": "adoro", "nome": nome, "bairro": bairro, "url": url})
+            sessoes += novas
+    return cinemas, filmes, sessoes
+
+
+def cifrar(texto):
+    """AES-256 com chave derivada da senha. O site decifra no navegador."""
+    return subprocess.run(
+        ["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", "600000", "-md", "sha256",
+         "-salt", "-base64", "-A", "-pass", "env:SENHA"],
+        input=texto.encode(), capture_output=True, check=True).stdout.decode()
+
+
+def gravar_privado(publico, agora):
+    senha = os.environ.get("SENHA", "")
+    if not senha:
+        print("Sem o segredo SENHA: AdoroCinema não foi lido.")
+        return
+    if len(senha) < 12:
+        print("::warning::A SENHA precisa ter 12 caracteres ou mais. AdoroCinema não foi lido.")
+        return
+    try:
+        cinemas, filmes, sessoes = adorocinema(agora.date())
+        if not sessoes:
+            raise ValueError("nenhuma sessão encontrada; o site pode ter mudado")
+    except Exception as erro:
+        print(f"::warning::AdoroCinema falhou. {type(erro).__name__}: {erro}")
+        return
+    conhecidos = {chave_titulo(f["titulo"]): k for k, f in publico["filmes"].items()}
+    troca = {k: achar_filme(f["titulo"], conhecidos) or k for k, f in filmes.items()}
+    unicas = {tuple(s.values()): s for s in ({**s, "filme": troca[s["filme"]]} for s in sessoes)}
+    PRIVADO.write_text(cifrar(json.dumps({
+        "atualizado": agora.isoformat(timespec="minutes"), "cinemas": cinemas,
+        "filmes": {troca[k]: f for k, f in filmes.items()}, "sessoes": list(unicas.values()),
+    }, ensure_ascii=False)), encoding="ascii")
+    print(f"AdoroCinema: {len(cinemas)} cinemas gravados com senha")
+
+
 # ------------------------------------------------------------------- Junção
 
 FONTES = [
@@ -420,7 +533,9 @@ def main():
             print(f"::warning::{nome} falhou. {resultados[fid]}")
     if all(isinstance(r, str) for r in resultados.values()):
         sys.exit("Nenhuma fonte respondeu. A programação anterior foi mantida.")
-    gravar(juntar(resultados, antigo, agora))
+    saida = juntar(resultados, antigo, agora)
+    gravar(saida)
+    gravar_privado(saida, agora)
 
 
 if __name__ == "__main__":
